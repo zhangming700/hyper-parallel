@@ -117,7 +117,7 @@ PP+FSDP/HSDP support checklist
 - [ ] Forward-only HSDP stages
 - [ ] Communication fusion (`comm_fusion=True`)
 - [ ] Parameter or optimizer offload
-- [ ] Activation swap with sharded stages
+- [x] Activation swap with sharded stages using `ScheduleGPipe(..., swap=True)`
 - [ ] MPipe
 - [ ] `torch.compile`
 

@@ -24,6 +24,7 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import DefaultDeviceType, checkpoint
 
+from hyper_parallel.core.activation_memory import swap_wrapper
 from hyper_parallel.core.dtensor.device_mesh import DeviceMesh, clear_device_mesh_cache
 from hyper_parallel.core.fully_shard.api import fully_shard
 from hyper_parallel.core.fully_shard.utils import CPUOffloadPolicy
@@ -249,6 +250,21 @@ class TestFSDPStageAutograd(unittest.TestCase):
         self.assertTrue(root.scheduler_ctx.lazy_init_done)
         self.assertIs(root.scheduler_ctx, child.scheduler_ctx)
         torch.testing.assert_close(model[0].weight.grad.to_local(), torch.full((2, 2), 2.0))
+
+    def test_hsdp_activation_swap_requires_gpipe_with_schedule_swap(self):
+        """GPipe can schedule swap for sharded stages with wrapped layers."""
+        model = nn.Sequential(nn.Linear(2, 2))
+        fully_shard(model, mesh=self.mesh)
+        model[0] = swap_wrapper(model[0])
+        stage = PipelineStage(model, 0, 1, device=torch.device("cpu"), mesh=self.mesh)
+
+        with self.assertRaisesRegex(ValueError, "only with ScheduleGPipe"):
+            Schedule1F1B(stage, 2, swap=True)
+        with self.assertRaisesRegex(ValueError, "only with ScheduleGPipe"):
+            ScheduleGPipe(stage, 2)
+
+        schedule = ScheduleGPipe(stage, 2, swap=True)
+        self.assertTrue(schedule._pp_swap_enabled)
 
     def test_deferred_finalization_requires_interval_one(self):
         """Reject incompatible settings before initialization and when enabling defer later."""
