@@ -553,6 +553,8 @@ class PipelineScheduleRuntime(ABC):
         rkwargs = [{} for _ in range(self.micro_batch_num)]
         losses = []
         try:
+            if self._pp_swap_enabled:
+                self._swap_session = PipelineSwapSession(self._swap_keys)
             self.run_microbatches(rargs, rkwargs, losses)
         finally:
             # An exception unwinds past the end-of-iteration drain, leaving
