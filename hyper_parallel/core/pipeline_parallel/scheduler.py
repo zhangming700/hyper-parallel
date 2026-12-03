@@ -170,7 +170,6 @@ class PipelineScheduleRuntime(ABC):
             can progress on separate communication streams.
     """
 
-    _supports_hsdp_activation_swap = False
     _P2P_TRANSPORTS = ("auto", "plain", "batch", "boundary", "multi_stream")
 
     def __init__(self,
@@ -207,8 +206,12 @@ class PipelineScheduleRuntime(ABC):
         self.fsdp_comm_controller = FSDPCommController(self.stages, micro_batch_num)
         if self.fsdp_comm_controller.stage_contexts:
             has_wrapped_stage = any(stage.all_hsdp_schedulers and stage.has_activation_swap for stage in self.stages)
-            if (swap or has_wrapped_stage) and not (self._supports_hsdp_activation_swap and swap):
-                raise ValueError("HSDP pipeline stages support activation swap only with ScheduleGPipe(swap=True)")
+            supported_schedule = type(self) in (ScheduleGPipe, Schedule1F1B, ScheduleInterleaved1F1B)
+            if (swap or has_wrapped_stage) and not (supported_schedule and swap):
+                raise ValueError(
+                    "HSDP pipeline stages require swap=True with ScheduleGPipe, "
+                    "Schedule1F1B, or ScheduleInterleaved1F1B for activation swap"
+                )
         for stage in self.stages:
             if stage.all_hsdp_schedulers:
                 stage.fsdp_comm_controller = self.fsdp_comm_controller
@@ -1796,8 +1799,6 @@ class ScheduleGPipe(PipelineScheduleRuntime):
     The Gpipe schedule.
     It first executes all forward micro batches and then execute all backward micro batches.
     """
-    _supports_hsdp_activation_swap = True
-
     def __init__(self,
                  stages,
                  micro_batch_num,
