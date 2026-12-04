@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+from numpy.random import RandomState
 from PIL import Image
 import pytest
 import torch
@@ -53,7 +54,7 @@ def test_online_sample_indices_own_only_requested_entries(shuffle):
     dataset = SimpleNamespace(source_index=source_ids, source_datasets=[None] * 3)
     lengths = [12, 10_000, 1]
     actual = _OnlineBlendedMappingDataset._build_source_shuffle_indices(dataset, lengths, 42, shuffle)
-    rng = np.random.RandomState(42)
+    rng = RandomState(42)
     for result, count, size in zip(actual, [0, 1, 2], lengths):
         expected = np.tile(np.arange(size, dtype=np.int64), (count + size - 1) // size)
         if shuffle:
@@ -79,8 +80,13 @@ def test_oversize_omni_input_skips_prompt_encoding():
 
 def test_dense_mask_budget_and_sliding_window_match_reference():
     """Enforce the combined footprint and preserve the SWA mask semantics."""
-    args = dict(cu_seq_lens=torch.tensor([0, 3, 4]), micro_batch_size=1, seq_length=4, device=torch.device("cpu"))
-    settings = dict(mode="dense", create_mask=True, reset_mask=True, sliding_window=1)
+    args = {
+        "cu_seq_lens": torch.tensor([0, 3, 4]),
+        "micro_batch_size": 1,
+        "seq_length": 4,
+        "device": torch.device("cpu"),
+    }
+    settings = {"mode": "dense", "create_mask": True, "reset_mask": True, "sliding_window": 1}
     runtime = AttentionRuntime(**settings, max_mask_bytes=31)
     with patch("torch.ones", side_effect=AssertionError("allocated before checking budget")):
         with pytest.raises(ValueError, match="need 32 bytes"):
