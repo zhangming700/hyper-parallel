@@ -284,6 +284,9 @@ class PackedAttentionRuntime(RuntimeInputAdapter):
         return {"cu_seq_lens_q": boundaries, "cu_seq_lens_k": boundaries}
 
 
+DEFAULT_DENSE_MASK_MAX_BYTES = 1 << 30
+
+
 class AttentionRuntime(RuntimeInputAdapter):
     """Build dense attention fields from common runtime context."""
 
@@ -294,12 +297,16 @@ class AttentionRuntime(RuntimeInputAdapter):
             create_mask: bool,
             reset_mask: bool,
             sliding_window: int | None,
+            max_mask_bytes: int = DEFAULT_DENSE_MASK_MAX_BYTES,
     ) -> None:
         """Store the attention representation and mask policy."""
         self.mode = mode
         self.create_mask = create_mask
         self.reset_mask = reset_mask
         self.sliding_window = sliding_window
+        if max_mask_bytes <= 0:
+            raise ValueError("max_mask_bytes must be positive")
+        self.max_mask_bytes = max_mask_bytes
 
     def build_runtime_inputs(
             self,
@@ -351,11 +358,19 @@ class AttentionRuntime(RuntimeInputAdapter):
             )
 
         attention_batch_size = micro_batch_size if self.reset_mask else 1
+        mask_count = 2 if self.sliding_window is not None else 1
+        required_bytes = mask_count * attention_batch_size * seq_length ** 2
+        if required_bytes > self.max_mask_bytes:
+            raise ValueError(
+                f"Dense attention masks need {required_bytes} bytes for global sequence length {seq_length}, "
+                f"exceeding max_dense_attention_mask_bytes={self.max_mask_bytes}. "
+                "Use a model-supported compressed attention path or adjust the mask budget."
+            )
         attention_mask = torch.ones(
             (attention_batch_size, seq_length, seq_length),
             dtype=torch.bool,
             device=device,
-        ).tril()
+        ).tril_()
         attention_mask = attention_mask.view(attention_batch_size, 1, seq_length, seq_length)
 
         if self.reset_mask:
@@ -365,9 +380,7 @@ class AttentionRuntime(RuntimeInputAdapter):
 
         sliding_window_mask = None
         if self.sliding_window is not None:
-            positions = torch.arange(seq_length, dtype=torch.int64, device=device)
-            outside_window = positions.unsqueeze(1) - positions.unsqueeze(0) > self.sliding_window
-            sliding_window_mask = attention_mask & ~outside_window.unsqueeze(0).unsqueeze(0)
+            sliding_window_mask = attention_mask.clone().triu_(diagonal=-self.sliding_window)
 
         return attention_mask, sliding_window_mask
 
