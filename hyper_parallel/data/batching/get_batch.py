@@ -22,6 +22,7 @@ from typing import Any
 import torch
 
 from hyper_parallel.data.batching.runtime_input import (
+    DEFAULT_DENSE_MASK_MAX_BYTES,
     AttentionRuntime,
     IndexedBoundaryResolver,
     OnlineBoundaryResolver,
@@ -313,6 +314,7 @@ class TextParallelBatch:
             create_mask=create_attention_mask,
             reset_mask=resolved_reset_attention_mask,
             sliding_window=sliding_window,
+            max_mask_bytes=int(self.data_config.get("max_dense_attention_mask_bytes", DEFAULT_DENSE_MASK_MAX_BYTES)),
         )
 
     @staticmethod

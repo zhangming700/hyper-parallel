@@ -25,6 +25,8 @@ from transformers import AutoTokenizer
 
 from hyper_parallel.models.deepseek_v41.adapter.data.encoding import encode_messages
 from hyper_parallel.models.deepseek_v41.adapter.data.image_processor import (
+    DEFAULT_IMAGE_MAX_BYTES,
+    DEFAULT_IMAGE_MAX_PIXELS,
     prepare_vl_inputs as prepare_native_vl_inputs,
 )
 
@@ -44,6 +46,8 @@ class DeepseekV41Processor:
     vision_downsample_ratio: int
     vision_max_n_token: int
     image_token_id: int
+    vision_max_image_bytes: int = DEFAULT_IMAGE_MAX_BYTES
+    vision_max_source_pixels: int = DEFAULT_IMAGE_MAX_PIXELS
 
     @property
     def vision_enabled(self) -> bool:
@@ -95,6 +99,8 @@ def build_deepseek_v41_processor(
         vision_downsample_ratio=int(inference_config["vision_downsample_ratio"]),
         vision_max_n_token=int(inference_config["vision_max_n_token"]),
         image_token_id=int(inference_config["image_token_id"]),
+        vision_max_image_bytes=int(inference_config.get("vision_max_image_bytes", DEFAULT_IMAGE_MAX_BYTES)),
+        vision_max_source_pixels=int(inference_config.get("vision_max_source_pixels", DEFAULT_IMAGE_MAX_PIXELS)),
     )
     return processor
 
