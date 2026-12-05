@@ -284,6 +284,9 @@ class PackedAttentionRuntime(RuntimeInputAdapter):
         return {"cu_seq_lens_q": boundaries, "cu_seq_lens_k": boundaries}
 
 
+_DENSE_MASK_MAX_BYTES = 1 << 30
+
+
 class AttentionRuntime(RuntimeInputAdapter):
     """Build dense attention fields from common runtime context."""
 
@@ -351,11 +354,19 @@ class AttentionRuntime(RuntimeInputAdapter):
             )
 
         attention_batch_size = micro_batch_size if self.reset_mask else 1
+        mask_count = 2 if self.sliding_window is not None else 1
+        required_bytes = mask_count * attention_batch_size * seq_length ** 2
+        if required_bytes > _DENSE_MASK_MAX_BYTES:
+            raise ValueError(
+                f"Dense attention masks need {required_bytes} bytes for global sequence length {seq_length}, "
+                f"exceeding the internal mask budget of {_DENSE_MASK_MAX_BYTES}. "
+                "Use a model-supported compressed attention path."
+            )
         attention_mask = torch.ones(
             (attention_batch_size, seq_length, seq_length),
             dtype=torch.bool,
             device=device,
-        ).tril()
+        ).tril_()
         attention_mask = attention_mask.view(attention_batch_size, 1, seq_length, seq_length)
 
         if self.reset_mask:
@@ -365,9 +376,7 @@ class AttentionRuntime(RuntimeInputAdapter):
 
         sliding_window_mask = None
         if self.sliding_window is not None:
-            positions = torch.arange(seq_length, dtype=torch.int64, device=device)
-            outside_window = positions.unsqueeze(1) - positions.unsqueeze(0) > self.sliding_window
-            sliding_window_mask = attention_mask & ~outside_window.unsqueeze(0).unsqueeze(0)
+            sliding_window_mask = attention_mask.clone().triu_(diagonal=-self.sliding_window)
 
         return attention_mask, sliding_window_mask
 

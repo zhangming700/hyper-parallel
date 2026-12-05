@@ -35,6 +35,9 @@ from PIL import Image, ImageOps
 
 from hyper_parallel.models.deepseek_v41.adapter.data.encoding import IMAGE_PLACEHOLDER
 
+_IMAGE_MAX_BYTES = 64 << 20
+_IMAGE_MAX_PIXELS = 32_000_000
+
 TEXT = -1
 IMAGE_START, IMAGE, IMAGE_NEW_LINE, IMAGE_END = range(4)
 
@@ -156,8 +159,21 @@ def safe_resize(
     return resize_plan
 
 
+def _check_image_size(data: bytes, max_bytes: int) -> bytes:
+    if len(data) > max_bytes:
+        raise ValueError(f"Encoded image exceeds the {max_bytes}-byte input budget")
+    return data
+
+
+def _decode_image_base64(data: str | bytes, max_bytes: int) -> bytes:
+    max_encoded_bytes = 4 * ((max_bytes + 2) // 3)
+    if len(data) > max_encoded_bytes:
+        raise ValueError(f"Base64 image exceeds the {max_encoded_bytes}-byte encoded input budget")
+    return _check_image_size(base64.b64decode(data), max_bytes)
+
+
 def load_image_bytes(record: Dict[str, Any]) -> bytes:
-    """Load image bytes from supported record formats.
+    """Load encoded image bytes within a per-image input budget.
 
     Args:
         record: Image record containing bytes, base64 data, a URL, or a path.
@@ -165,37 +181,34 @@ def load_image_bytes(record: Dict[str, Any]) -> bytes:
     Returns:
         Encoded image bytes.
     """
+    max_bytes = _IMAGE_MAX_BYTES
     data = record.get("data")
     if isinstance(data, bytes):
-        return data
+        return _check_image_size(data, max_bytes)
     if isinstance(data, str):
-        image_bytes = base64.b64decode(data)
-        return image_bytes
+        return _decode_image_base64(data, max_bytes)
 
     source = record.get("source")
     if isinstance(source, dict):
         if source.get("data") is not None:
-            image_bytes = base64.b64decode(source["data"])
-            return image_bytes
+            return _decode_image_base64(source["data"], max_bytes)
         if source.get("url"):
-            image_bytes = load_image_bytes({"url": source["url"]})
-            return image_bytes
+            return load_image_bytes({"url": source["url"]})
 
     url = record.get("url")
     if isinstance(url, str) and url:
         if url.startswith("data:"):
-            header, _, payload = url.partition(",")
-            if ";base64" not in header:
-                raise ValueError(f"Unsupported data URL encoding: {header}")
-            image_bytes = base64.b64decode(payload)
-            return image_bytes
+            separator = url.find(",")
+            if separator < 0 or not url.endswith(";base64", 0, separator):
+                raise ValueError("Unsupported image data URL encoding")
+            if len(url) - separator - 1 > 4 * ((max_bytes + 2) // 3):
+                raise ValueError(f"Image data URL exceeds the {max_bytes}-byte input budget")
+            return _decode_image_base64(url[separator + 1:], max_bytes)
         if url.startswith(("http://", "https://")):
             with urlopen(url, timeout=30) as response:
-                image_bytes = response.read()
-            return image_bytes
+                return _check_image_size(response.read(max_bytes + 1), max_bytes)
         with open(url, "rb") as file:
-            image_bytes = file.read()
-        return image_bytes
+            return _check_image_size(file.read(max_bytes + 1), max_bytes)
 
     raise ValueError(f"Cannot load image from record: {list(record.keys())}")
 
@@ -243,9 +256,12 @@ def load_image(record: Dict[str, Any], args: Any) -> Tuple[torch.Tensor, int, in
         Patch tensor and ViT/LLM grid dimensions.
     """
     p = args.vision_patch_size
+    max_pixels = _IMAGE_MAX_PIXELS
     with Image.open(io.BytesIO(load_image_bytes(record))) as source:
+        if source.width * source.height > max_pixels:
+            raise ValueError(f"Source image {source.width}x{source.height} exceeds the {max_pixels}-pixel budget")
+        n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(source.width, source.height, args)
         image = source.convert("RGB")
-    n_llm_h, n_llm_w, best_height, best_width = plan_image_grid(image.width, image.height, args)
     n_vit_h, n_vit_w = best_height // p, best_width // p
     if args.vision_max_wh_ratio is not None and image.width >= args.vision_max_wh_ratio * image.height:
         image = image.resize((best_width, best_height))
